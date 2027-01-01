@@ -523,6 +523,7 @@ class ManifestTest(unittest.TestCase):
         for key, constant in (
             ("autoLock", "AUTO_LOCK_OPTIONS"),
             ("clipboardWipe", "CLIPBOARD_OPTIONS"),
+            ("fingerprintUnlock", "FINGERPRINT_OPTIONS"),
         ):
             entry = next(s for s in self.widget["schema"] if s["key"] == key)
             self.assertEqual(entry["options"], self.model_array(constant), key)
@@ -533,6 +534,15 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(keys, set(defaults))
         for entry in self.widget["schema"]:
             self.assertEqual(defaults[entry["key"]], entry["defaultValue"], entry["key"])
+
+    # The panel's own fallbacks apply until the saved settings arrive.
+    def test_the_panel_falls_back_to_the_manifest_defaults(self):
+        import re
+
+        panel = (self.ROOT / "Panel.qml").read_text()
+        for key, value in self.widget["defaults"].items():
+            fallback = json.loads(re.search(rf'setting\("{key}", ([^)]*)\)', panel).group(1))
+            self.assertEqual(fallback, value, key)
 
     def test_the_entry_point_exists_and_the_id_is_loadable(self):
         self.assertTrue((self.ROOT / self.manifest["entryPoints"]["barWidget"]).is_file())

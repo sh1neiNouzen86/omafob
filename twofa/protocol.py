@@ -7,14 +7,22 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from . import camera, capture, clipboard, migration
+from . import camera, capture, clipboard, fingerprint, migration
 from .accounts import merge, summarize
 from .otp import SecretError
+from .seal import Seal, SealError
 from .vault import PassphraseError, Vault, VaultError
 
 VAULT_MISSING = "missing"
 VAULT_LOCKED = "locked"
 VAULT_UNLOCKED = "unlocked"
+
+# How a finger may open the vault. Off: never. Session: after the passphrase was
+# typed once, from memory. Always: from a copy sealed on disk.
+FINGER_OFF = "off"
+FINGER_SESSION = "session"
+FINGER_ALWAYS = "always"
+_FINGER_MODES = (FINGER_OFF, FINGER_SESSION, FINGER_ALWAYS)
 
 _LINK_SCHEMES = (migration.OTPAUTH_SCHEME, migration.MIGRATION_SCHEME)
 
@@ -35,12 +43,26 @@ class Session:
         self._auto_lock_seconds = 0
         self._auto_lock_timer = None
         self._camera = None
+        # None until the panel has sent the setting.
+        self._finger_mode = None
+        self._finger = None
+        self._finger_misses = 0
+        self._reader = fingerprint.UNKNOWN
+        self._probing = False
+        # The passphrase while the vault is locked, when a finger may reopen it.
+        self._held = None
+        self._seal = Seal(self._vault.path)
+        self._sealed = False
+        self._seal_problem = ""
 
     def status(self, _request=None):
         with self._guard:
+            state = {"fingerprint": self._describe_finger()}
             if self._accounts is None:
-                return {"vault": VAULT_LOCKED if self._vault.exists() else VAULT_MISSING}
-            return {"vault": VAULT_UNLOCKED, "count": len(self._accounts)}
+                state["vault"] = VAULT_LOCKED if self._vault.exists() else VAULT_MISSING
+            else:
+                state.update({"vault": VAULT_UNLOCKED, "count": len(self._accounts)})
+            return state
 
     def create(self, request):
         with self._guard:
@@ -60,6 +82,9 @@ class Session:
     def lock(self, _request=None):
         with self._guard:
             self._stop_camera()
+            self._stop_finger()
+            if self._accounts is not None and self._may_hold():
+                self._held = self._passphrase
             self._accounts = None
             self._passphrase = None
             self._cancel_auto_lock()
@@ -146,6 +171,66 @@ class Session:
             self._stop_camera()
             return {"scanning": False}
 
+    def set_fingerprint(self, request):
+        with self._guard:
+            mode = request.get("mode")
+            if mode not in _FINGER_MODES:
+                raise SessionError("bad-mode", f"unknown fingerprint mode {mode!r}")
+            previous, self._finger_mode = self._finger_mode, mode
+            if mode == previous:
+                return self.status()
+            if mode == FINGER_OFF:
+                self._stop_finger()
+                self._held = None
+            # The first mode after a start can be a default, sent before the
+            # saved setting arrives, so it deletes nothing. Leaving Always does.
+            if previous == FINGER_ALWAYS:
+                self._drop_seal()
+            if mode != FINGER_OFF:
+                self._refresh_reader()
+            return self.status()
+
+    def fingerprint_probe(self, _request=None):
+        with self._guard:
+            self._refresh_reader()
+            return self.status()
+
+    def fingerprint_start(self, _request=None):
+        with self._guard:
+            if self._accounts is not None or self._finger_mode in (None, FINGER_OFF):
+                return self.status()
+            if self._finger is not None and not self._finger.finished:
+                return self.status()
+            self._stop_finger()
+            if not self._armed():
+                self._refresh_reader()
+                return self.status()
+            self._finger = fingerprint.Scanner(fingerprint.MISS_LIMIT - self._finger_misses)
+            self._finger.start()
+            return self.status()
+
+    # Opens the vault once the reader has reported a match.
+    def fingerprint_status(self, _request=None):
+        with self._guard:
+            scanner = self._finger
+            if scanner is None or not scanner.finished:
+                return self.status()
+            matched, message = scanner.matched, scanner.message
+            exhausted = self._stop_finger()
+            if matched and self._accounts is None:
+                self._unlock_by_finger()
+            elif exhausted:
+                message = "too many misses, enter the passphrase"
+            result = self.status()
+            if message:
+                result["message"] = message
+            return result
+
+    def fingerprint_stop(self, _request=None):
+        with self._guard:
+            self._stop_finger()
+            return self.status()
+
     def remove(self, request):
         with self._guard:
             self._require_unlocked()
@@ -170,15 +255,120 @@ class Session:
             following = str(request.get("next") or "")
             self._vault.save(self._accounts, following)
             self._passphrase = following
+            self._drop_seal()
+            self._arm()
             self._touch()
             return {}
 
     # -- internals ---------------------------------------------------------
 
-    def _adopt(self, accounts, passphrase):
+    def _adopt(self, accounts, passphrase, sealed=False):
+        self._stop_finger()
         self._accounts = accounts
         self._passphrase = passphrase
+        self._held = None
+        self._sealed = sealed
+        self._finger_misses = 0
+        if self._finger_mode not in (None, FINGER_OFF):
+            self._refresh_reader()
+        self._arm()
         self._touch()
+
+    def _describe_finger(self):
+        scanner = self._finger
+        scanning = scanner is not None and not scanner.finished
+        return {
+            "reader": self._reader,
+            "armed": self._armed(),
+            "scanning": scanning,
+            "hint": scanner.hint if scanning else "",
+            "problem": self._seal_problem,
+        }
+
+    def _armed(self):
+        if self._finger_mode in (None, FINGER_OFF):
+            return False
+        return self._held is not None or (self._finger_mode == FINGER_ALWAYS and self._seal.exists())
+
+    # Without a usable reader there is no reason to keep the passphrase.
+    def _may_hold(self):
+        return (
+            self._finger_mode in (FINGER_SESSION, FINGER_ALWAYS)
+            and self._reader == fingerprint.READY
+            and not self._sealed
+        )
+
+    def _refresh_reader(self):
+        if self._probing:
+            return
+        self._probing = True
+        threading.Thread(target=self._probe_reader, daemon=True).start()
+
+    def _probe_reader(self):
+        reader = fingerprint.UNKNOWN
+        try:
+            reader = fingerprint.probe()
+        finally:
+            with self._guard:
+                self._probing = False
+                self._note_reader(reader)
+                self._arm()
+
+    # A probe that failed says nothing about the reader.
+    def _note_reader(self, reader):
+        if reader != fingerprint.UNKNOWN:
+            self._reader = reader
+
+    # Brings the sealed copy in line with the setting. Needs the passphrase.
+    def _arm(self):
+        if self._accounts is None or self._finger_mode is None:
+            return
+        if self._finger_mode != FINGER_ALWAYS:
+            self._drop_seal()
+            return
+        if self._sealed or self._reader != fingerprint.READY:
+            return
+        try:
+            self._seal.store(self._passphrase)
+            self._sealed = True
+            self._seal_problem = ""
+        except SealError as error:
+            self._drop_seal()
+            self._seal_problem = str(error)
+
+    def _drop_seal(self):
+        self._seal.forget()
+        self._sealed = False
+        self._seal_problem = ""
+
+    # True once the misses add up to the limit.
+    def _stop_finger(self):
+        scanner, self._finger = self._finger, None
+        if scanner is None:
+            return False
+        scanner.stop()
+        self._note_reader(scanner.reader)
+        self._finger_misses += scanner.misses
+        if self._finger_misses < fingerprint.MISS_LIMIT:
+            return False
+        self._held = None
+        self._drop_seal()
+        return True
+
+    def _unlock_by_finger(self):
+        sealed = self._held is None
+        try:
+            passphrase = self._seal.open() if sealed else self._held
+            accounts = self._vault.load(passphrase)
+        # systemd may only be slow to answer, so the sealed copy stays. Typing
+        # the passphrase replaces it in case it is broken for good.
+        except SealError as error:
+            raise SessionError("fingerprint-failed", str(error)) from error
+        except PassphraseError as error:
+            self._held = None
+            self._drop_seal()
+            raise SessionError("fingerprint-stale", "the saved passphrase no longer works") from error
+        self._adopt(accounts, passphrase, sealed)
 
     def _require_unlocked(self):
         if self._accounts is None:
@@ -266,6 +456,11 @@ COMMANDS = {
     "cameraStop": Session.camera_stop,
     "setAutoLock": Session.set_auto_lock,
     "setPassphrase": Session.set_passphrase,
+    "setFingerprint": Session.set_fingerprint,
+    "fingerprintProbe": Session.fingerprint_probe,
+    "fingerprintStart": Session.fingerprint_start,
+    "fingerprintStatus": Session.fingerprint_status,
+    "fingerprintStop": Session.fingerprint_stop,
 }
 
 _ERROR_CODES = (
@@ -329,6 +524,7 @@ def serve(source=None, sink=None, vault=None):
         _serve_loop(session, source, sink)
     finally:
         session.camera_stop()
+        session.fingerprint_stop()
     return 0
 
 

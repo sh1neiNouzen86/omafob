@@ -26,6 +26,9 @@ omarchy plugin add https://github.com/yogeshojha/omafob.git --enable
 sudo pacman -S --needed gnupg wl-clipboard zbar grim slurp qt6-multimedia zxing-cpp
 ```
 
+Fingerprint unlock also uses `fprintd`, which Omarchy installs when you enroll a
+finger.
+
 The widget requires Qt Multimedia to load. Its camera scanner uses the
 `ZXingReader` executable from `zxing-cpp` (tested with version 3.1.1);
 screen capture and the command-line camera scanner use ZBar.
@@ -60,6 +63,7 @@ Re-importing the same export is safe. Accounts already stored are skipped.
 | `Ctrl+W` | scan from the camera |
 | `Ctrl+S` | settings |
 | `Ctrl+L` | lock |
+| `Enter` on an empty passphrase | scan for your finger again |
 | `Esc` | clear the filter, then close |
 
 Letters go to the filter.
@@ -74,12 +78,33 @@ Letters go to the filter.
 | Countdown ring | ring around the bar icon, default off |
 | Clear clipboard after | default 30 seconds |
 | Auto-lock vault | default off |
+| Fingerprint unlock | default always |
 | Group digits | `418 293` instead of `418293` |
 
 Privacy mode shows every account as `••• •••` and never reveals a code. `Enter`
 still copies. For screen sharing and open offices.
 
 ![Privacy mode](screenshots/privacy.png)
+
+## Fingerprint
+
+With a reader that `fprintd` supports and an enrolled finger, touch the reader
+instead of typing the passphrase. Enroll in `Setup > Security > Fingerprint`.
+Any enrolled finger works. Without a reader, or with the lid closed, nothing
+changes.
+
+| | |
+|---|---|
+| Always | type the passphrase once, then only your finger, after a restart too. The default |
+| After first unlock | type the passphrase after every login, then your finger works |
+| Off | only the passphrase opens the vault |
+
+A vault made before you enrolled a finger asks for its passphrase one last time.
+Typing it always works. Five misses in a row turn the finger off until you do. The reader is released when the panel closes, when the screen
+locks, and after a minute.
+
+With `Always`, the command line asks for your finger as well. Press `Ctrl+C` to
+type the passphrase. `omafob passwd` always asks for it.
 
 ## Security
 
@@ -92,6 +117,15 @@ still copies. For screen sharing and open offices.
   short-lived frames to a private memory-backed `/dev/shm` directory for
   ZXing-C++ to decode. Frames and the directory are removed after scanning.
   The command-line camera scan uses ZBar.
+- A fingerprint is a yes or no from `fprintd`. It holds no key, so fingerprint
+  unlock has to keep the passphrase somewhere:
+  - `After first unlock`: in the helper's memory while the vault is locked. Other
+    programs cannot read that memory (`PR_SET_DUMPABLE`). Never on disk.
+  - `Always`: in `vault.gpg.sealed`, encrypted by `systemd-creds --user` to your
+    account on this machine. It is useless on another machine, but any
+    program running as you can open it, locked vault or not. Without a TPM, so
+    can someone holding an unencrypted disk. Needs systemd 256 or later.
+  - Any other setting deletes `vault.gpg.sealed`, and so do five misses.
 - Children carry `PR_SET_PDEATHSIG`. A killed helper releases the camera.
 - Deleting an account deletes `vault.gpg.previous` with it.
 
@@ -128,6 +162,7 @@ omafob passwd                   # change the passphrase
 ```bash
 python3 test/test_twofa.py
 python3 test/test_security.py
+python3 test/test_fingerprint.py
 ruff check .
 qmllint -I /usr/share/omarchy/shell *.qml
 omarchy plugin validate .

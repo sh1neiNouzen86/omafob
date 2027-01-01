@@ -56,6 +56,33 @@ Column {
     onChanged: function(value) { panel.persist({ autoLock: value }) }
   }
 
+  Column {
+    width: parent.width
+    visible: Model.readerPresent(panel.fingerprint)
+    spacing: Style.spacing.xs
+
+    Dropdown {
+      width: parent.width
+      label: "Fingerprint unlock"
+      value: panel.fingerprintUnlock
+      options: Model.FINGERPRINT_OPTIONS
+      foreground: panel.foreground
+      accent: panel.accent
+      fontFamily: panel.fontFamily
+      onChanged: function(value) { panel.persist({ fingerprintUnlock: value }) }
+    }
+
+    Text {
+      width: parent.width
+      text: Model.fingerprintNote(panel.fingerprint, panel.fingerprintMode)
+      textFormat: Text.PlainText
+      color: panel.fingerprint.problem ? panel.urgent : panel.dim
+      font.family: panel.fontFamily
+      font.pixelSize: Style.font.caption
+      wrapMode: Text.WordWrap
+    }
+  }
+
   Toggle {
     width: parent.width
     label: "Group digits"

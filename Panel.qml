@@ -40,6 +40,13 @@ Panel {
   readonly property bool privacyMode: Model.boolean(setting("privacyMode", false), false)
   readonly property bool showRing: Model.boolean(setting("showRing", false), false)
 
+  readonly property string fingerprintUnlock: Model.oneOf(setting("fingerprintUnlock", "Always"), Model.FINGERPRINT_OPTIONS)
+  readonly property string fingerprintMode: Model.fingerprintMode(fingerprintUnlock)
+  readonly property var fingerprint: vault.fingerprint
+  // The lock screen needs the reader for itself.
+  readonly property bool fingerprintWanted: opened && view === "unlock" && fingerprintMode !== "off"
+    && !(bar && bar.sessionLocked)
+
   readonly property var accounts: vault.accounts
   readonly property var visibleAccounts: Model.filterAccounts(accounts, filter)
   readonly property var selected: visibleAccounts.length > 0
@@ -195,6 +202,17 @@ Panel {
     })
   }
 
+  // Enter on an empty field asks for the finger again after a scan ran out.
+  function submitUnlock(passphrase) {
+    if (!passphrase && fingerprint.scanning) return
+    if (!passphrase && fingerprint.armed && fingerprintWanted) {
+      clearNotice()
+      vault.fingerprintStart()
+      return
+    }
+    unlockWith(passphrase)
+  }
+
   function createWith(passphrase, repeated) {
     if (passphrase !== repeated) {
       setNotice("The passphrases do not match", true)
@@ -320,6 +338,7 @@ Panel {
     pendingRemoval = null
     clearNotice()
     if (opened) {
+      if (vaultUnlocked) vault.fingerprintProbe()
       vault.refreshCodes()
       refocus()
     }
@@ -327,12 +346,18 @@ Panel {
 
   onViewChanged: refocus()
 
+  onFingerprintWantedChanged: {
+    if (fingerprintWanted) vault.fingerprintStart()
+    else vault.fingerprintStop()
+  }
+
   onVisibleAccountsChanged: cursor = Math.max(0, Math.min(cursor, Math.max(0, visibleAccounts.length - 1)))
 
   VaultController {
     id: vault
     active: root.opened
     autoLockSeconds: Model.autoLockSeconds(root.autoLock)
+    fingerprintMode: root.fingerprintMode
   }
 
   Timer {
@@ -363,6 +388,17 @@ Panel {
   }
 
   Timer {
+    interval: 250
+    repeat: true
+    running: root.fingerprintWanted || (root.opened && root.view === "settings")
+    onTriggered: vault.fingerprintStatus(function(response) {
+      if (!response.ok) root.setNotice(Model.errorText(response), true)
+      else if (response.message) root.setNotice(Model.sentence(response.message), true)
+      else if (root.vaultUnlocked && root.view === "list") root.clearNotice()
+    })
+  }
+
+  Timer {
     id: noticeTimer
     interval: 4000
     repeat: false
@@ -385,7 +421,7 @@ Panel {
     focusTarget: root.focusField || keys
     centerOnBar: false
     contentWidth: panel.fittedContentWidth(Style.space(root.cameraScanning ? 480 : 400))
-    contentHeight: panel.fittedContentHeight(body.implicitHeight, Style.space(620))
+    contentHeight: panel.fittedContentHeight(body.implicitHeight, Style.space(720))
 
     Item {
       id: keys
@@ -567,8 +603,9 @@ Panel {
 
       Text {
         width: parent.width
-        text: "Encrypts your accounts. Entered once per session. Cannot be "
-          + "reset or recovered."
+        text: "Encrypts your accounts. "
+          + (root.fingerprintMode === "always" ? "With a fingerprint reader you only type it here. " : "Entered once per session. ")
+          + "Cannot be reset or recovered."
         color: root.dim
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption
@@ -609,12 +646,39 @@ Panel {
 
       PanelSectionHeader { foreground: root.foreground; fontFamily: root.fontFamily; text: "LOCKED" }
 
+      Row {
+        width: parent.width
+        visible: fingerprintText.text !== ""
+        spacing: Style.spacing.md
+
+        Text {
+          id: fingerprintIcon
+          anchors.verticalCenter: parent.verticalCenter
+          text: "\u{f0237}"
+          color: root.fingerprint.scanning ? root.accent : root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.subtitle * 1.5
+        }
+
+        Text {
+          id: fingerprintText
+          anchors.verticalCenter: parent.verticalCenter
+          width: parent.width - fingerprintIcon.width - parent.spacing
+          text: Model.fingerprintPrompt(root.fingerprint, root.fingerprintMode)
+          textFormat: Text.PlainText
+          color: root.fingerprint.hint ? root.urgent : root.fingerprint.scanning ? root.foreground : root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.WordWrap
+        }
+      }
+
       PassphraseField {
         id: passphrase
         panel: root
         claimsFocus: true
         placeholderText: "Vault passphrase"
-        onAccepted: root.unlockWith(passphrase.text)
+        onAccepted: root.submitUnlock(passphrase.text)
       }
 
       Button {
@@ -623,7 +687,7 @@ Panel {
         accent: root.accent
         fontFamily: root.fontFamily
         bordered: true
-        onClicked: root.unlockWith(passphrase.text)
+        onClicked: root.submitUnlock(passphrase.text)
       }
     }
   }

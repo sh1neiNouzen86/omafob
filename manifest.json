@@ -30,6 +30,7 @@
       "showRing": false,
       "clipboardWipe": "30 seconds",
       "autoLock": "Never",
+      "fingerprintUnlock": "Always",
       "groupDigits": true
     },
     "schema": [
@@ -73,6 +74,18 @@
         ],
         "defaultValue": "Never",
         "description": "How long the vault stays unlocked while you are not using it. With Never you unlock once and it stays open until you log out."
+      },
+      {
+        "key": "fingerprintUnlock",
+        "type": "enum",
+        "label": "Fingerprint unlock",
+        "options": [
+          "Off",
+          "After first unlock",
+          "Always"
+        ],
+        "defaultValue": "Always",
+        "description": "Open the vault with an enrolled finger. Always saves the passphrase, encrypted to your account on this machine, so you type it once and never again. After first unlock keeps it in memory only, so you type it after every login."
       },
       {
         "key": "groupDigits",

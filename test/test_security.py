@@ -202,6 +202,30 @@ class ExternalCommandTest(unittest.TestCase):
         self.assertIn("-Sdisable", camera._ARGS)
         self.assertIn("-Sqrcode.enable", camera._ARGS)
 
+    # The helper keeps the passphrase while locked when a finger may reopen it.
+    def test_the_helper_hides_its_memory_from_other_programs(self):
+        import subprocess
+
+        script = (
+            "import time; from twofa.process import forbid_inspection; "
+            "forbid_inspection(); print('ready', flush=True); time.sleep(30)"
+        )
+        root = Path(__file__).resolve().parents[1]
+        probe = subprocess.Popen(
+            [sys.executable, "-c", script],
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+        )
+        self.addCleanup(probe.stdout.close)
+        self.addCleanup(probe.wait)
+        self.addCleanup(probe.kill)
+        probe.stdout.readline()
+        if os.geteuid() == 0:
+            self.skipTest("root can read everything")
+        with self.assertRaises(PermissionError):
+            open(f"/proc/{probe.pid}/mem", "rb").close()
+
     # slurp once read a JSON command as a region box.
     def test_no_child_inherits_the_protocol_stdin(self):
         import ast
@@ -218,7 +242,8 @@ class ExternalCommandTest(unittest.TestCase):
 
     def test_no_helper_command_is_run_through_a_shell(self):
         helper = Path(__file__).resolve().parents[1] / "twofa"
-        sources = [helper / name for name in ("camera.py", "capture.py", "clipboard.py", "vault.py")]
+        names = ("camera.py", "capture.py", "clipboard.py", "fingerprint.py", "seal.py", "vault.py")
+        sources = [helper / name for name in names]
         for source in sources:
             text = source.read_text()
             self.assertNotIn("shell=True", text, f"{source} runs a shell")

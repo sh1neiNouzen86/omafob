@@ -4,9 +4,11 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-from . import VERSION, camera, capture, migration, protocol
+from . import VERSION, camera, capture, fingerprint, migration, protocol
 from .accounts import merge, summarize
-from .vault import Vault, VaultError
+from .process import forbid_inspection
+from .seal import Seal, SealError
+from .vault import PassphraseError, Vault, VaultError
 
 
 class CliError(Exception):
@@ -24,9 +26,57 @@ def _ask_new():
     return passphrase
 
 
-def _open(vault):
+def _say(text):
+    print(text, file=sys.stderr)
+
+
+# The panel seals the passphrase when fingerprint unlock is set to Always.
+# Returns None when only typing it will do.
+def _open_by_finger(vault):
+    seal = Seal(vault.path)
+    if not seal.exists() or fingerprint.probe() != fingerprint.READY:
+        return None
+
+    scanner = fingerprint.Scanner()
+    scanner.start()
+    _say("Touch the fingerprint reader, or press Ctrl+C to type the passphrase.")
+    shown = ""
+    try:
+        while not scanner.finished:
+            if scanner.hint and scanner.hint != shown:
+                _say(f"  {scanner.hint}")
+            shown = scanner.hint
+            time.sleep(0.1)
+        matched = scanner.matched
+    except KeyboardInterrupt:
+        _say("")
+        return None
+    finally:
+        scanner.stop()
+
+    if scanner.misses >= fingerprint.MISS_LIMIT:
+        seal.forget()
+    if not matched:
+        _say(f"omafob: {scanner.message or 'no finger was recognized'}")
+        return None
+    try:
+        passphrase = seal.open()
+        return vault.load(passphrase), passphrase
+    except SealError as error:
+        _say(f"omafob: {error}")
+        return None
+    except PassphraseError:
+        seal.forget()
+        _say("omafob: the saved passphrase no longer works")
+        return None
+
+
+def _open(vault, by_finger=True):
     if not vault.exists():
         raise CliError("no vault yet. run `omafob scan` or `omafob add <link>` to create one")
+    opened = _open_by_finger(vault) if by_finger else None
+    if opened:
+        return opened
     passphrase = _ask()
     return vault.load(passphrase), passphrase
 
@@ -142,13 +192,23 @@ def command_remove(vault, args):
 
 
 def command_passwd(vault, _args):
-    accounts, _ = _open(vault)
-    vault.save(accounts, _ask_new())
+    # A finger alone may not replace the passphrase.
+    accounts, _ = _open(vault, by_finger=False)
+    passphrase = _ask_new()
+    vault.save(accounts, passphrase)
+    seal = Seal(vault.path)
+    if seal.exists():
+        seal.forget()
+        try:
+            seal.store(passphrase)
+        except SealError as error:
+            _say(f"omafob: fingerprint unlock is off until you type the passphrase in the panel: {error}")
     print("Passphrase changed.")
     return 0
 
 
 def command_agent(vault, _args):
+    forbid_inspection()
     return protocol.serve(vault=vault)
 
 

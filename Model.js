@@ -17,6 +17,20 @@ var CLIPBOARD_SECONDS = {
   "2 minutes": 120
 }
 
+var FINGERPRINT_OPTIONS = ["Off", "After first unlock", "Always"]
+
+var FINGERPRINT_MODES = {
+  "Off": "off",
+  "After first unlock": "session",
+  "Always": "always"
+}
+
+// Reader states as reported by the helper.
+var READER_UNENROLLED = "unenrolled"
+var READER_READY = "ready"
+
+var NO_FINGERPRINT = { reader: "unknown", armed: false, scanning: false, hint: "", problem: "" }
+
 var EXPIRING_SECONDS = 5
 
 // Vault states as reported by the helper.
@@ -56,6 +70,41 @@ function autoLockSeconds(value) {
 
 function clipboardSeconds(value) {
   return CLIPBOARD_SECONDS[oneOf(value, CLIPBOARD_OPTIONS)]
+}
+
+// ------------------------------------------------------------ fingerprint
+
+function fingerprintMode(value) {
+  return FINGERPRINT_MODES[oneOf(value, FINGERPRINT_OPTIONS)]
+}
+
+function readerPresent(fingerprint) {
+  return fingerprint.reader === READER_READY || fingerprint.reader === READER_UNENROLLED
+}
+
+// The line above the passphrase field. Empty when a finger is no help.
+function fingerprintPrompt(fingerprint, mode) {
+  if (mode === "off") return ""
+  if (fingerprint.scanning)
+    return fingerprint.hint ? sentence(fingerprint.hint) : "Touch the fingerprint reader, or type the passphrase"
+  if (fingerprint.armed) return "Press Enter to use your fingerprint"
+  if (fingerprint.reader !== READER_READY) return ""
+  return mode === "always"
+    ? "Type the passphrase this once. After that your fingerprint opens the vault"
+    : "Your fingerprint works here once you have typed the passphrase"
+}
+
+function fingerprintNote(fingerprint, mode) {
+  if (fingerprint.reader === READER_UNENROLLED)
+    return "No finger is enrolled. Add one in Setup > Security > Fingerprint."
+  if (mode === "session")
+    return "Type the passphrase once after you log in. After that your finger opens the vault."
+  if (mode === "always") {
+    if (fingerprint.problem)
+      return "The passphrase could not be saved: " + fingerprint.problem + ". Your finger works until you log out."
+    return "Saves the passphrase, encrypted to your account on this machine. Programs you run can open it."
+  }
+  return "Only the passphrase opens the vault."
 }
 
 // -------------------------------------------------------------- searching
@@ -173,6 +222,7 @@ var ERROR_TEXT = {
   "wrong-current": "That is not your current passphrase",
   "cancelled": "Import cancelled",
   "clipboard": "Could not reach the clipboard",
+  "fingerprint-stale": "The saved passphrase no longer works. Enter the current one",
   "locked": "The vault is locked",
   "no-qr": "No QR code found there",
   "unsupported": "Counter-based accounts cannot be copied yet",

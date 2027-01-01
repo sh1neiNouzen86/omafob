@@ -12,17 +12,20 @@ Item {
 
   property bool active: false
   property int autoLockSeconds: 0
+  property string fingerprintMode: "off"
 
   readonly property string helperPath: decodeURIComponent(
     String(Qt.resolvedUrl("omafob")).replace("file://", ""))
 
   readonly property string vaultState: _vaultState
   readonly property var accounts: _accounts
+  readonly property var fingerprint: _fingerprint
   readonly property double now: _now
   readonly property bool unlocked: _vaultState === Model.VAULT_UNLOCKED
 
   property string _vaultState: Model.VAULT_STARTING
   property var _accounts: []
+  property var _fingerprint: Model.NO_FINGERPRINT
   property double _now: 0
   property double _helperNow: 0
   property double _localBase: 0
@@ -86,6 +89,22 @@ Item {
     send({ cmd: "cameraStop" }, callback)
   }
 
+  function fingerprintProbe() {
+    send({ cmd: "fingerprintProbe" })
+  }
+
+  function fingerprintStart(callback) {
+    send({ cmd: "fingerprintStart" }, callback)
+  }
+
+  function fingerprintStatus(callback) {
+    send({ cmd: "fingerprintStatus" }, callback)
+  }
+
+  function fingerprintStop() {
+    send({ cmd: "fingerprintStop" })
+  }
+
   function changePassphrase(current, next, callback) {
     send({ cmd: "setPassphrase", current: current, next: next }, callback)
   }
@@ -129,6 +148,7 @@ Item {
   }
 
   function _apply(response) {
+    if (response.fingerprint) _fingerprint = response.fingerprint
     if (typeof response.vault === "string") _vaultState = response.vault
 
     if (Array.isArray(response.accounts)) {
@@ -160,12 +180,14 @@ Item {
   function _reset(state) {
     _vaultState = state
     _accounts = []
+    _fingerprint = Model.NO_FINGERPRINT
     _pending = ({})
     _queue = []
     windowTimer.stop()
   }
 
   onAutoLockSecondsChanged: send({ cmd: "setAutoLock", seconds: autoLockSeconds })
+  onFingerprintModeChanged: send({ cmd: "setFingerprint", mode: fingerprintMode })
   onUnlockedChanged: if (unlocked) refreshCodes()
 
   Process {
@@ -184,6 +206,7 @@ Item {
       root._queue = []
       for (var i = 0; i < queued.length; i++) agent.write(queued[i])
       root.send({ cmd: "setAutoLock", seconds: root.autoLockSeconds })
+      root.send({ cmd: "setFingerprint", mode: root.fingerprintMode })
       root.refreshStatus()
     }
 
