@@ -63,7 +63,8 @@ Re-importing the same export is safe. Accounts already stored are skipped.
 | `Ctrl+W` | scan from the camera |
 | `Ctrl+S` | settings |
 | `Ctrl+L` | lock |
-| `Enter` on an empty passphrase | scan for your finger again |
+| `Enter` while locked | scan for your finger again |
+| any letter while locked | type the passphrase instead |
 | `Esc` | clear the filter, then close |
 
 Letters go to the filter.
@@ -90,8 +91,9 @@ still copies. For screen sharing and open offices.
 
 With a reader that `fprintd` supports and an enrolled finger, touch the reader
 instead of typing the passphrase. Enroll in `Setup > Security > Fingerprint`.
-Any enrolled finger works. Without a reader, or with the lid closed, nothing
-changes.
+Any enrolled finger works. The panel asks for your finger first. Start typing,
+or click `Use passphrase`, to bring up the passphrase field. Without a reader,
+or with the lid closed, nothing changes.
 
 | | |
 |---|---|
@@ -100,8 +102,9 @@ changes.
 | Off | only the passphrase opens the vault |
 
 A vault made before you enrolled a finger asks for its passphrase one last time.
-Typing it always works. Five misses in a row turn the finger off until you do. The reader is released when the panel closes, when the screen
-locks, and after a minute.
+Typing it always works. Five misses in a row turn the finger off until you do.
+The reader is released when the panel closes, when the screen locks, and after a
+minute.
 
 With `Always`, the command line asks for your finger as well. Press `Ctrl+C` to
 type the passphrase. `omafob passwd` always asks for it.

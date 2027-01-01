@@ -46,6 +46,10 @@ Panel {
   // The lock screen needs the reader for itself.
   readonly property bool fingerprintWanted: opened && view === "unlock" && fingerprintMode !== "off"
     && !(bar && bar.sessionLocked)
+  // The passphrase field stays away until it is asked for.
+  property bool passphraseShown: false
+  property string typedAhead: ""
+  readonly property bool fingerFirst: view === "unlock" && fingerprintMode !== "off" && fingerprint.armed && !passphraseShown
 
   readonly property var accounts: vault.accounts
   readonly property var visibleAccounts: Model.filterAccounts(accounts, filter)
@@ -202,15 +206,23 @@ Panel {
     })
   }
 
-  // Enter on an empty field asks for the finger again after a scan ran out.
+  // A scan runs out after a minute. This starts the next one.
+  function scanFinger() {
+    passphraseShown = false
+    if (fingerprint.scanning || !fingerprintWanted) return
+    clearNotice()
+    vault.fingerprintStart()
+  }
+
+  // The key that brought the field up is the first one of the passphrase.
+  function showPassphrase(typed) {
+    typedAhead = typed
+    passphraseShown = true
+  }
+
   function submitUnlock(passphrase) {
-    if (!passphrase && fingerprint.scanning) return
-    if (!passphrase && fingerprint.armed && fingerprintWanted) {
-      clearNotice()
-      vault.fingerprintStart()
-      return
-    }
-    unlockWith(passphrase)
+    if (!passphrase && fingerprint.armed) scanFinger()
+    else unlockWith(passphrase)
   }
 
   function createWith(passphrase, repeated) {
@@ -268,6 +280,11 @@ Panel {
 
   // ------------------------------------------------------------- keyboard
 
+  function typesText(event) {
+    if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
+    return event.text.length === 1 && event.text.charCodeAt(0) >= 32 && event.key !== Qt.Key_Delete
+  }
+
   // Letters go to the filter.
   function handleKey(event) {
     // The confirmation takes every key, Tab included.
@@ -281,6 +298,7 @@ Panel {
       else if (passphraseFormOpen) passphraseFormOpen = false
       else if (settingsOpen) settingsOpen = false
       else if (importOpen) importOpen = false
+      else if (view === "unlock" && passphraseShown && fingerprint.armed) passphraseShown = false
       else if (filter) setFilter("")
       else close()
       event.accepted = true
@@ -299,6 +317,17 @@ Panel {
       if (vaultUnlocked && event.key === Qt.Key_S) { settingsOpen = !settingsOpen; event.accepted = true; return }
       if (vaultUnlocked && event.key === Qt.Key_I) { settingsOpen = false; importOpen = true; event.accepted = true; return }
       if (vaultUnlocked && event.key === Qt.Key_W) { startCamera(); event.accepted = true; return }
+    }
+
+    if (fingerFirst) {
+      if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+        scanFinger()
+        event.accepted = true
+      } else if (typesText(event)) {
+        showPassphrase(event.text)
+        event.accepted = true
+      }
+      return
     }
 
     if (view !== "list") return
@@ -322,8 +351,7 @@ Panel {
       return
     }
 
-    if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
-    if (event.text && event.text.length === 1 && event.text.charCodeAt(0) >= 32) {
+    if (typesText(event)) {
       setFilter(filter + event.text)
       event.accepted = true
     }
@@ -335,6 +363,7 @@ Panel {
     setFilter("")
     settingsOpen = false
     passphraseFormOpen = false
+    passphraseShown = false
     pendingRemoval = null
     clearNotice()
     if (opened) {
@@ -344,7 +373,12 @@ Panel {
     }
   }
 
-  onViewChanged: refocus()
+  onViewChanged: {
+    passphraseShown = false
+    refocus()
+  }
+
+  onFingerFirstChanged: refocus()
 
   onFingerprintWantedChanged: {
     if (fingerprintWanted) vault.fingerprintStart()
@@ -524,7 +558,7 @@ Panel {
               case "unavailable": return unavailableView
               case "starting": return startingView
               case "create": return createView
-              case "unlock": return unlockView
+              case "unlock": return root.fingerFirst ? fingerView : unlockView
               case "settings": return settingsView
               case "empty": return emptyView
               case "camera": return cameraView
@@ -639,6 +673,51 @@ Panel {
   }
 
   Component {
+    id: fingerView
+
+    Column {
+      spacing: Style.spacing.lg
+
+      PanelSectionHeader { foreground: root.foreground; fontFamily: root.fontFamily; text: "LOCKED" }
+
+      Text {
+        anchors.horizontalCenter: parent.horizontalCenter
+        text: "\u{f0237}"
+        color: root.fingerprint.hint ? root.urgent : root.fingerprint.scanning ? root.accent : root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.space(72)
+
+        MouseArea {
+          anchors.fill: parent
+          enabled: !root.fingerprint.scanning
+          cursorShape: Qt.PointingHandCursor
+          onClicked: root.scanFinger()
+        }
+      }
+
+      Text {
+        width: parent.width
+        horizontalAlignment: Text.AlignHCenter
+        text: Model.fingerprintPrompt(root.fingerprint, root.fingerprintMode)
+        textFormat: Text.PlainText
+        color: root.fingerprint.hint ? root.urgent : root.foreground
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.body
+        wrapMode: Text.WordWrap
+      }
+
+      Button {
+        anchors.horizontalCenter: parent.horizontalCenter
+        text: "Use passphrase"
+        foreground: root.dim
+        accent: root.accent
+        fontFamily: root.fontFamily
+        onClicked: root.showPassphrase("")
+      }
+    }
+  }
+
+  Component {
     id: unlockView
 
     Column {
@@ -679,6 +758,10 @@ Panel {
         claimsFocus: true
         placeholderText: "Vault passphrase"
         onAccepted: root.submitUnlock(passphrase.text)
+        Component.onCompleted: {
+          text = root.typedAhead
+          root.typedAhead = ""
+        }
       }
 
       Button {

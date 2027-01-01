@@ -82,15 +82,15 @@ function readerPresent(fingerprint) {
   return fingerprint.reader === READER_READY || fingerprint.reader === READER_UNENROLLED
 }
 
-// The line above the passphrase field. Empty when a finger is no help.
+// Empty when a finger is no help.
 function fingerprintPrompt(fingerprint, mode) {
   if (mode === "off") return ""
   if (fingerprint.scanning)
-    return fingerprint.hint ? sentence(fingerprint.hint) : "Touch the fingerprint reader, or type the passphrase"
-  if (fingerprint.armed) return "Press Enter to use your fingerprint"
+    return fingerprint.hint ? sentence(fingerprint.hint) : "Touch the fingerprint reader"
+  if (fingerprint.armed) return "Press Enter to scan your finger"
   if (fingerprint.reader !== READER_READY) return ""
   return mode === "always"
-    ? "Type the passphrase this once. After that your fingerprint opens the vault"
+    ? "Type the passphrase once. From then on you only need your finger"
     : "Your fingerprint works here once you have typed the passphrase"
 }
 
